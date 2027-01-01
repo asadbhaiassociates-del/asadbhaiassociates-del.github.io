@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="ur" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#111827">
+<title>رانا امیج ریپیئر</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<style>
+body{margin:0;padding:16px;background:#111827;color:#f3f4f6;font-family:'Noto Nastaliq Urdu',system-ui,sans-serif;line-height:2}
+h1{font-size:22px;color:#fbbf24;margin:0 0 8px}
+.box{background:#1f2937;border-radius:14px;padding:12px;margin:12px 0}
+button,.btn{display:block;width:100%;box-sizing:border-box;border:0;border-radius:10px;padding:10px;margin:8px 0;font:inherit;font-weight:bold;background:#fbbf24;color:#111;text-align:center;text-decoration:none}
+button.alt{background:#374151;color:#fff}
+button:disabled{opacity:.5}
+input[type=range]{width:100%}
+img,canvas{max-width:100%;border-radius:8px;display:block;margin:auto}
+#ed{position:fixed;inset:0;background:#000d;display:none;overflow:auto;padding:12px;z-index:9}
+#ec{touch-action:none}
+small{color:#9ca3af}
+</style></head><body>
+<h1>رانا امیج ریپیئر بورڈ</h1>
+<div class="box">
+<label class="btn">📷 تصویریں منتخب کریں<input id="f" type="file" accept="image/*" multiple hidden></label>
+<label>شور / دانے کم کرنا: <b id="vn"></b><input id="n" type="range" min="0" max="100" value="30"></label>
+<label>تیزی (شارپنیس): <b id="vs"></b><input id="s" type="range" min="0" max="100" value="45"></label>
+<label>پھیکے رنگ بحال کرنا: <b id="vc"></b><input id="c" type="range" min="0" max="100" value="35"></label>
+<button id="go">✨ سب کو 4K میں ریپیئر کریں</button>
+<div id="st"></div>
+<small>تصویریں آپ کے فون سے باہر نہیں جاتیں۔</small>
+</div>
+<div id="list"></div>
+<div id="ed">
+<p>صرف خراش یا داغ پر انگلی پھیریں۔ آنکھ، ناک اور ہونٹ پر نہ پھیریں۔</p>
+<label>برش کا سائز<input id="bs" type="range" min="3" max="60" value="12"></label>
+<canvas id="ec"></canvas>
+<button id="heal">داغ مٹائیں</button>
+<button class="alt" id="close">محفوظ کر کے واپس</button>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const items=[];
+for(const [i,v] of [['n','vn'],['s','vs'],['c','vc']]){const f=()=>$(v).textContent=$(i).value+'%';$(i).oninput=f;f()}
+
+function cv(w,h){const c=document.createElement('canvas');c.width=w;c.height=h;return c}
+async function load(file){
+  const bmp=await createImageBitmap(file,{imageOrientation:'from-image'});
+  const k=Math.min(1,3840/Math.max(bmp.width,bmp.height));
+  const c=cv(Math.round(bmp.width*k),Math.round(bmp.height*k));
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  x.drawImage(bmp,0,0,c.width,c.height);bmp.close();return c;
+}
+$('f').onchange=async e=>{
+  for(const file of e.target.files){
+    try{
+      const src=await load(file);
+      const div=document.createElement('div');div.className='box';
+      const img=new Image();img.src=src.toDataURL('image/jpeg',.85);
+      const info=document.createElement('div');info.textContent=file.name;
+      const it={name:file.name.replace(/\.[^.]+$/,''),src,div,img,info};
+      const b=document.createElement('button');b.className='alt';b.textContent='🩹 خراش / داغ مٹائیں';b.onclick=()=>edit(it);
+      div.append(info,img,b);$('list').append(div);items.push(it);
+    }catch(err){$('st').textContent='یہ تصویر نہیں کھلی: '+file.name}
+  }
+  e.target.value='';
+};
+
+// پروسیسنگ الگ ورکر میں ہوتی ہے تاکہ ایپ اٹکے نہیں
+const workerCode=`
+const lum=(d,i)=>.299*d[i]+.587*d[i+1]+.114*d[i+2];
+function denoise(img,a){
+  if(!a)return;const {data:d,width:w,height:h}=img,o=d.slice(),T=12+a*40;
+  for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){
+    const i=(y*w+x)*4,l=lum(o,i);let r=0,g=0,b=0,n=0;
+    for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){
+      const j=i+(dy*w+dx)*4;
+      if(Math.abs(lum(o,j)-l)<T){r+=o[j];g+=o[j+1];b+=o[j+2];n++}
+    }
+    d[i]+=(r/n-d[i])*a;d[i+1]+=(g/n-d[i+1])*a;d[i+2]+=(b/n-d[i+2])*a;
+  }
+}
+function levels(img,a){
+  if(!a)return;const d=img.data,hs=new Uint32Array(256);let n=0;
+  for(let i=0;i<d.length;i+=16){hs[lum(d,i)|0]++;n++}
+  let lo=0,hi=255,s=0;while(lo<255&&(s+=hs[lo])<n*.005)lo++;
+  s=0;while(hi>0&&(s+=hs[hi])<n*.005)hi--;
+  if(hi-lo<40)return;const k=255/(hi-lo),sat=1+a*.25;
+  for(let i=0;i<d.length;i+=4){
+    const l=lum(d,i),nl=l+((l-lo)*k-l)*a;
+    for(let c=0;c<3;c++)d[i+c]=nl+(d[i+c]-l)*sat;
+  }
+}
+function sharpen(img,a){
+  if(!a)return;const {data:d,width:w,height:h}=img;
+  const L=new Float32Array(w*h),T=new Float32Array(w*h),R=2;
+  for(let p=0;p<w*h;p++)L[p]=lum(d,p*4);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let s=0;for(let k=-R;k<=R;k++)s+=L[y*w+Math.min(w-1,Math.max(0,x+k))];T[y*w+x]=s/5}
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){let s=0;for(let k=-R;k<=R;k++)s+=T[Math.min(h-1,Math.max(0,y+k))*w+x];
+    const p=y*w+x,df=L[p]-s/5;if(Math.abs(df)<2)continue;
+    const add=Math.max(-25,Math.min(25,df*a*1.5)),i=p*4;d[i]+=add;d[i+1]+=add;d[i+2]+=add}
+}
+onmessage=e=>{const {img,step,n,s,c}=e.data;
+  if(step===1){denoise(img,n);levels(img,c)}else sharpen(img,s);
+  postMessage(img,[img.data.buffer])};
+`;
+const worker=new Worker(URL.createObjectURL(new Blob([workerCode],{type:'text/javascript'})));
+function work(c,msg){return new Promise((ok,no)=>{
+  const x=c.getContext('2d'),img=x.getImageData(0,0,c.width,c.height);
+  worker.onmessage=e=>{x.putImageData(e.data,0,0);ok()};worker.onerror=no;
+  worker.postMessage({...msg,img},[img.data.buffer]);
+})}
+function resize(c,w,h){const o=cv(w,h),x=o.getContext('2d');x.imageSmoothingEnabled=true;x.imageSmoothingQuality='high';x.drawImage(c,0,0,w,h);return o}
+
+async function repair(it){
+  const o={n:$('n').value/100,s:$('s').value/100,c:$('c').value/100};
+  const a=resize(it.src,it.src.width,it.src.height);
+  await work(a,{...o,step:1});
+  const k=3840/Math.max(a.width,a.height);
+  let c=a;
+  while(c.width*2<a.width*k)c=resize(c,c.width*2,c.height*2);
+  c=resize(c,Math.round(a.width*k),Math.round(a.height*k));
+  await work(c,{...o,step:2});
+  const blob=await new Promise(r=>c.toBlob(r,'image/jpeg',.95));
+  if(it.url)URL.revokeObjectURL(it.url);
+  it.url=URL.createObjectURL(blob);it.img.src=it.url;
+  it.info.textContent=`${it.name} — ${c.width}×${c.height}`;
+  if(!it.dl){
+    it.dl=document.createElement('a');it.dl.className='btn';it.dl.textContent='⬇️ 4K تصویر محفوظ کریں';
+    const cmp=document.createElement('button');cmp.className='alt';cmp.textContent='👁️ اصل دیکھنے کے لیے دبا کر رکھیں';
+    const orig=it.src.toDataURL('image/jpeg',.85);
+    cmp.onpointerdown=()=>it.img.src=orig;
+    cmp.onpointerup=cmp.onpointerleave=cmp.onpointercancel=()=>it.img.src=it.url;
+    it.div.append(cmp,it.dl);
+  }
+  it.dl.href=it.url;it.dl.download=it.name+'_4K.jpg';
+}
+$('go').onclick=async()=>{
+  if(!items.length){$('st').textContent='پہلے تصویریں منتخب کریں';return}
+  $('go').disabled=true;let bad=0;
+  for(let i=0;i<items.length;i++){
+    $('st').textContent=`کام جاری ہے: ${i+1} / ${items.length}`;
+    try{await repair(items[i])}catch(e){bad++}
+  }
+  $('st').textContent=bad?`${bad} تصویریں مکمل نہیں ہو سکیں`:'✅ سب تصویریں تیار ہیں';
+  $('go').disabled=false;
+};
+
+// خراش مٹانے والا برش
+const ec=$('ec'),ex=ec.getContext('2d');let cur,mask,mx,down=false;
+function edit(it){cur=it;ec.width=it.src.width;ec.height=it.src.height;ex.drawImage(it.src,0,0);
+  mask=cv(ec.width,ec.height);mx=mask.getContext('2d');$('ed').style.display='block'}
+function dot(e){const r=ec.getBoundingClientRect(),k=ec.width/r.width,x=(e.clientX-r.left)*k,y=(e.clientY-r.top)*k,rad=$('bs').value*k/2;
+  for(const [g,col] of [[ex,'rgba(255,0,0,.35)'],[mx,'#000']]){g.fillStyle=col;g.beginPath();g.arc(x,y,rad,0,7);g.fill()}}
+ec.onpointerdown=e=>{down=true;ec.setPointerCapture(e.pointerId);dot(e)};
+ec.onpointermove=e=>down&&dot(e);
+ec.onpointerup=ec.onpointercancel=()=>down=false;
+$('heal').onclick=()=>{
+  const w=ec.width,h=ec.height,x=cur.src.getContext('2d'),img=x.getImageData(0,0,w,h),d=img.data,m=mx.getImageData(0,0,w,h).data;
+  let todo=[];const hole=new Uint8Array(w*h);
+  for(let p=0;p<w*h;p++)if(m[p*4+3]>0){hole[p]=1;todo.push(p)}
+  while(todo.length){
+    const next=[],done=[];
+    for(const p of todo){
+      const px=p%w,py=p/w|0;let r=0,g=0,b=0,n=0;
+      for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){
+        const X=px+dx,Y=py+dy;if(X<0||Y<0||X>=w||Y>=h)continue;const q=Y*w+X;
+        if(hole[q])continue;r+=d[q*4];g+=d[q*4+1];b+=d[q*4+2];n++}
+      if(n){d[p*4]=r/n;d[p*4+1]=g/n;d[p*4+2]=b/n;done.push(p)}else next.push(p);
+    }
+    if(!done.length)break;for(const p of done)hole[p]=0;todo=next;
+  }
+  x.putImageData(img,0,0);ex.drawImage(cur.src,0,0);mx.clearRect(0,0,w,h);
+};
+$('close').onclick=()=>{cur.img.src=cur.src.toDataURL('image/jpeg',.85);$('ed').style.display='none'};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+</script></body></html>
